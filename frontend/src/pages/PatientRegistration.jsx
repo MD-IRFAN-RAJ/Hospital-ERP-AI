@@ -4,8 +4,10 @@ import {
   ChevronUp, ShieldAlert, FileText, ArrowRight, RefreshCw 
 } from 'lucide-react';
 import api from '../services/api';
+import { useNotification } from '../context/NotificationContext';
 
 export default function PatientRegistration({ onNavigate }) {
+  const { notify } = useNotification();
   const [doctors, setDoctors] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -148,9 +150,10 @@ export default function PatientRegistration({ onNavigate }) {
 
       if (res.data.success) {
         setSuccessData(res.data.data);
+        notify.success(`Patient ${res.data.data.patient.patientNumber} registered successfully.`);
       }
     } catch (err) {
-      alert(err.response?.data?.error || err.message || 'Registration failed');
+      notify.error(err.response?.data?.error || err.message || 'Registration failed');
     } finally {
       setLoading(false);
     }
@@ -690,7 +693,7 @@ export default function PatientRegistration({ onNavigate }) {
             <div className="bg-white p-3 rounded border border-slate-300 shadow-sm flex items-center justify-end space-x-2">
               <button
                 type="button"
-                onClick={() => successData ? setShowBillModal(true) : alert('Register patient first to print bill')}
+                onClick={() => successData ? setShowBillModal(true) : notify.warning('Register a patient first to print the bill.')}
                 className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold px-3 py-2 rounded flex items-center space-x-1.5 transition"
               >
                 <Printer className="w-3.5 h-3.5" />
@@ -699,7 +702,7 @@ export default function PatientRegistration({ onNavigate }) {
 
               <button
                 type="button"
-                onClick={() => successData ? setShowStickerModal(true) : alert('Register patient first to print sticker')}
+                onClick={() => successData ? setShowStickerModal(true) : notify.warning('Register a patient first to print the sticker.')}
                 className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold px-3 py-2 rounded flex items-center space-x-1.5 transition"
               >
                 <Printer className="w-3.5 h-3.5" />

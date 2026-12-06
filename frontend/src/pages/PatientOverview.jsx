@@ -1,18 +1,25 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Heart, Activity, Pill, FlaskConical, Calendar, FileText, 
-  AlertTriangle, CheckCircle, Plus, Printer, RefreshCw, Sparkles, 
-  ChevronRight, ChevronDown, User, Shield, Info, ArrowUpRight
+import {
+  Activity, Pill, FlaskConical, Calendar, FileText,
+  AlertTriangle, CheckCircle, Plus, Printer, RefreshCw, Sparkles,
+  User, Shield
 } from 'lucide-react';
 import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { getRoleConfig } from '../config/roles';
+import { useNotification } from '../context/NotificationContext';
 
 export default function PatientOverview({ selectedPatientId, onNavigate }) {
+  const { user } = useAuth();
+  const roleConfig = getRoleConfig(user?.role);
+  const { notify } = useNotification();
+
   const [patients, setPatients] = useState([]);
   const [patientId, setPatientId] = useState(selectedPatientId || '');
   const [patientData, setPatientData] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [filterView, setFilterView] = useState('mina'); // mina, vardgivare, alla
-  
+  const [filterView, setFilterView] = useState('department'); // department, doctor, all
+
   // Modals
   const [showVitalModal, setShowVitalModal] = useState(false);
   const [showSummaryModal, setShowSummaryModal] = useState(false);
@@ -26,11 +33,18 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
     temperature: 36.8,
     spo2: 99,
     respiratoryRate: 14,
-    height: 175,
-    weight: 70,
+    height: 170,
+    weight: 68,
     news2Score: 0,
     painScore: 0
   });
+
+  // Sync if selectedPatientId prop changes
+  useEffect(() => {
+    if (selectedPatientId) {
+      setPatientId(selectedPatientId);
+    }
+  }, [selectedPatientId]);
 
   // Load patients list for selector
   useEffect(() => {
@@ -51,11 +65,11 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
   }, []);
 
   // Fetch full clinical overview for selected patient
-  const fetchPatientDetails = async (id) => {
+  const fetchPatientDetails = async (id, force = false) => {
     if (!id) return;
     setLoading(true);
     try {
-      const res = await api.get(`/patients/${id}`);
+      const res = await api.get(`/patients/${id}`, { forceRefresh: force });
       if (res.data?.success) {
         setPatientData(res.data.data);
       }
@@ -73,8 +87,7 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
   }, [patientId]);
 
   const handlePatientSelect = (e) => {
-    const id = e.target.value;
-    setPatientId(id);
+    setPatientId(e.target.value);
   };
 
   // Generate AI Summary (SRS UC-04, FR-058)
@@ -88,7 +101,7 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
         setSummaryData(res.data.data);
       }
     } catch (err) {
-      alert(err.response?.data?.error || err.message || 'Failed to generate AI summary');
+      notify.error(err.response?.data?.error || err.message || 'Failed to generate AI summary');
     } finally {
       setGeneratingSummary(false);
     }
@@ -98,14 +111,15 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
   const handleSaveVitals = async (e) => {
     e.preventDefault();
     try {
-      await api.post(`/medical-records/standalone/vitals`, {
+      await api.post('/medical-records/standalone/vitals', {
         patientId,
         ...vitalForm
       });
       setShowVitalModal(false);
-      fetchPatientDetails(patientId);
+      notify.success('Clinical vitals recorded and updated.');
+      fetchPatientDetails(patientId, true);
     } catch (err) {
-      alert(err.message || 'Failed to save vitals');
+      notify.error(err.message || 'Failed to save vitals');
     }
   };
 
@@ -113,556 +127,531 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
     return (
       <div className="p-8 flex items-center justify-center space-x-3 text-slate-500 min-h-screen">
         <RefreshCw className="w-6 h-6 animate-spin text-teal-600" />
-        <span className="font-medium text-sm">Loading Swedish EMR Patient Clinical Overview...</span>
+        <span className="font-medium text-sm">Loading Patient Clinical Overview (EMR)...</span>
       </div>
     );
   }
 
-  const latestVitals = patientData?.vitals?.[0] || {};
-  const activePrescription = patientData?.prescriptions?.[0];
+  const latestVitals = patientData?.vitals?.[0] || null;
+  const activePrescription = patientData?.prescriptions?.[0] || null;
   const activeAdmission = patientData?.admissions?.find(a => a.status === 'ACTIVE');
+  const allLabResults = patientData?.labOrders?.flatMap(o => o.results || []) || [];
+  const totalBalanceDue = (patientData?.bills || []).reduce((sum, b) => sum + (b.balanceAmount || 0), 0);
+  const vitalDate = latestVitals?.recordedAt
+    ? new Date(latestVitals.recordedAt).toLocaleDateString('en-IN')
+    : '—';
 
   return (
     <div className="p-3 bg-[#eef2f6] min-h-screen text-slate-800">
-      {/* Top Banner matching Screenshot 2 */}
+      {/* Top Banner */}
       <div className="bg-white px-3 py-2 border border-slate-300 rounded shadow-sm flex flex-wrap items-center justify-between gap-2 mb-2.5">
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center flex-wrap gap-3">
           <div className="flex items-center space-x-2">
-            <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">Patientöversikt:</span>
-            <select 
+            <span className="text-xs font-bold text-slate-700 uppercase tracking-wide">Patient Overview:</span>
+            <select
               value={patientId}
               onChange={handlePatientSelect}
               className="border border-slate-300 rounded px-2.5 py-1 text-xs font-bold bg-slate-50 text-slate-800 focus:border-teal-500 focus:outline-none"
             >
               {patients.map(p => (
                 <option key={p.id} value={p.id}>
-                  {p.patientNumber} - {p.firstName} {p.lastName} ({p.gender}, {p.bloodGroup || 'O+'})
+                  {p.patientNumber} - {p.firstName} {p.lastName} ({p.gender || 'N/A'}, {p.bloodGroup || 'O+'})
                 </option>
               ))}
             </select>
           </div>
 
           <div className="text-[11px] text-slate-500 hidden md:block">
-            <span>Visar patientinformation från:</span>
+            <span>View Records From:</span>
           </div>
 
-          {/* Unit Filter Buttons (Screenshot 2: Mina enheter, Min vårdgivare, Alla vårdgivare) */}
           <div className="flex items-center space-x-1 bg-slate-100 p-0.5 rounded border border-slate-200 text-xs">
-            <button 
-              onClick={() => setFilterView('mina')}
-              className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${filterView === 'mina' ? 'bg-sky-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+            <button
+              onClick={() => setFilterView('department')}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${
+                filterView === 'department' ? 'bg-sky-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              Mina enheter
+              My Department
             </button>
-            <button 
-              onClick={() => setFilterView('vardgivare')}
-              className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${filterView === 'vardgivare' ? 'bg-sky-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+            <button
+              onClick={() => setFilterView('doctor')}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${
+                filterView === 'doctor' ? 'bg-sky-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              Min vårdgivare
+              Consulting Doctor
             </button>
-            <button 
-              onClick={() => setFilterView('alla')}
-              className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${filterView === 'alla' ? 'bg-sky-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:text-slate-900'}`}
+            <button
+              onClick={() => setFilterView('all')}
+              className={`px-2 py-0.5 rounded text-[11px] font-medium transition ${
+                filterView === 'all' ? 'bg-sky-600 text-white font-semibold shadow-xs' : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              Alla vårdgivare
+              All Hospital
             </button>
           </div>
         </div>
 
-        {/* Right Action Buttons */}
+        {/* Right Action Buttons (Role-gated) */}
         <div className="flex items-center space-x-2">
-          <button 
-            onClick={handleGenerateAISummary}
-            className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-2.5 py-1 rounded flex items-center space-x-1.5 shadow-sm transition"
-            title="Generate source-linked AI Medical Summary for Doctor Review (SRS UC-04)"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-            <span>AI Clinical Summary</span>
-          </button>
+          {roleConfig.canGenerateAISummary && (
+            <button
+              onClick={handleGenerateAISummary}
+              className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold px-2.5 py-1 rounded flex items-center space-x-1.5 shadow-sm transition"
+              title="Generate source-linked AI Medical Summary for Doctor Review (SRS UC-04)"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-300" />
+              <span>AI Clinical Summary</span>
+            </button>
+          )}
 
-          <button 
-            onClick={() => setShowVitalModal(true)}
-            className="bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold px-2.5 py-1 rounded flex items-center space-x-1 shadow-sm transition"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Record Vitals</span>
-          </button>
+          {roleConfig.canEditVitals && (
+            <button
+              onClick={() => setShowVitalModal(true)}
+              className="bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold px-2.5 py-1 rounded flex items-center space-x-1 shadow-sm transition"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Record Vitals</span>
+            </button>
+          )}
 
-          <button 
-            onClick={() => fetchPatientDetails(patientId)}
+          <button
+            onClick={() => fetchPatientDetails(patientId, true)}
             className="bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-medium px-2.5 py-1 rounded flex items-center space-x-1 transition"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            <span>Uppdatera</span>
+            <span>Refresh</span>
           </button>
         </div>
       </div>
 
-      {/* 8-Card Clinical Grid Layout (Exact replica of Screenshot 2) */}
+      {/* 8-Card Clinical Grid Layout (Indian Medical ERP in English) */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
-        
-        {/* CARD 1: Läkemedel (Medications / Prescriptions) */}
+
+        {/* CARD 1: Prescriptions & Medications */}
         <div className="bg-white rounded border border-slate-300 shadow-xs flex flex-col h-[340px]">
           <div className="bg-slate-50 px-2.5 py-1.5 border-b border-slate-200 flex items-center justify-between">
             <div className="flex items-center space-x-1.5 text-xs font-bold text-slate-700">
               <Pill className="w-3.5 h-3.5 text-teal-600" />
-              <span>Läkemedel (Prescriptions)</span>
+              <span>Prescriptions (Rx)</span>
             </div>
-            <div className="flex items-center space-x-1 text-slate-400">
-              <span className="text-[10px] bg-teal-50 text-teal-700 font-semibold px-1 rounded">Active</span>
-            </div>
+            <span className="text-[10px] bg-teal-50 text-teal-700 font-semibold px-1.5 py-0.5 rounded">
+              {activePrescription ? activePrescription.status : 'No Active Rx'}
+            </span>
           </div>
 
           <div className="p-2 overflow-y-auto text-xs flex-1">
-            <div className="font-semibold text-[11px] text-slate-700 mb-1 flex items-center">
-              <ChevronDown className="w-3.5 h-3.5 mr-0.5 text-slate-500" />
-              <span>Aktuella läkemedelsbehandlingar ({activePrescription?.items?.length || 4})</span>
-            </div>
-
-            <table className="w-full text-[11px] mb-2">
-              <thead>
-                <tr className="text-slate-500 border-b border-slate-100">
-                  <th className="text-left pb-1 font-medium">Produkt</th>
-                  <th className="text-left pb-1 font-medium">Styrka</th>
-                  <th className="text-left pb-1 font-medium">Dosering</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {activePrescription?.items?.map(it => (
-                  <tr key={it.id} className="hover:bg-slate-50">
-                    <td className="py-1 font-medium text-slate-800">{it.medicine?.name?.split(' ')[0] || 'Omeprazol'}</td>
-                    <td className="py-1 text-slate-600">{it.dosage}</td>
-                    <td className="py-1 text-slate-600">{it.frequency}</td>
-                  </tr>
-                )) || (
-                  <>
-                    <tr>
-                      <td className="py-1 font-medium">Omeprazol Teva</td>
-                      <td className="py-1 text-slate-600">40 mg</td>
-                      <td className="py-1 text-slate-600">1 kapsel x 2 tv</td>
+            {activePrescription?.items?.length > 0 ? (
+              <>
+                <div className="font-semibold text-[11px] text-slate-700 mb-1.5">
+                  Active Medications ({activePrescription.items.length})
+                </div>
+                <table className="w-full text-[11px] mb-2">
+                  <thead>
+                    <tr className="text-slate-500 border-b border-slate-100">
+                      <th className="text-left pb-1 font-medium">Medicine</th>
+                      <th className="text-left pb-1 font-medium">Dose</th>
+                      <th className="text-left pb-1 font-medium">Frequency</th>
                     </tr>
-                    <tr>
-                      <td className="py-1 font-medium">Betapred</td>
-                      <td className="py-1 text-slate-600">0,5 mg</td>
-                      <td className="py-1 text-slate-600">Enligt särskild ordin...</td>
-                    </tr>
-                    <tr>
-                      <td className="py-1 font-medium">Cetirizin Sandoz</td>
-                      <td className="py-1 text-slate-600">10 mg</td>
-                      <td className="py-1 text-slate-600">Enligt särskild ordin...</td>
-                    </tr>
-                    <tr>
-                      <td className="py-1 font-medium">Desloratadine Actavis</td>
-                      <td className="py-1 text-slate-600">5 mg</td>
-                      <td className="py-1 text-slate-600">Enligt särskild ordin...</td>
-                    </tr>
-                  </>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {activePrescription.items.map(it => (
+                      <tr key={it.id} className="hover:bg-slate-50">
+                        <td className="py-1 font-medium text-slate-800">{it.medicine?.name || 'Medication'}</td>
+                        <td className="py-1 text-slate-600">{it.dosage}</td>
+                        <td className="py-1 text-slate-600">{it.frequency}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {activePrescription.notes && (
+                  <div className="mt-2 pt-2 border-t border-slate-100 text-[11px] text-slate-500">
+                    <span className="font-semibold text-slate-600">Instructions:</span> {activePrescription.notes}
+                  </div>
                 )}
-              </tbody>
-            </table>
-
-            <div className="space-y-1 text-[11px] text-slate-500 pt-1 border-t border-slate-100">
-              <div className="flex items-center cursor-pointer hover:text-slate-800">
-                <ChevronRight className="w-3 h-3 mr-1" />
-                <span>Vid behov (0)</span>
+              </>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 p-4">
+                <Pill className="w-6 h-6 mb-1.5 opacity-40" />
+                <p className="text-xs font-medium text-slate-500">No active prescriptions recorded</p>
+                <p className="text-[11px] mt-0.5">Prescribed medicines and dosage schedules will appear here.</p>
               </div>
-              <div className="flex items-center cursor-pointer hover:text-slate-800">
-                <ChevronRight className="w-3 h-3 mr-1" />
-                <span>Pausade läkemedelsbehandlingar (0)</span>
-              </div>
-              <div className="flex items-center cursor-pointer hover:text-slate-800">
-                <ChevronRight className="w-3 h-3 mr-1" />
-                <span>Avslutade läkemedelsbehandlingar (0)</span>
-              </div>
-            </div>
+            )}
           </div>
         </div>
 
-        {/* CARD 2: Kliniska Parametrar (Clinical Parameters / Vitals) */}
+        {/* CARD 2: Vitals & Clinical Parameters */}
         <div className="bg-white rounded border border-slate-300 shadow-xs flex flex-col h-[340px]">
           <div className="bg-slate-50 px-2.5 py-1.5 border-b border-slate-200 flex items-center justify-between">
             <div className="flex items-center space-x-1.5 text-xs font-bold text-slate-700">
               <Activity className="w-3.5 h-3.5 text-red-500" />
-              <span>Kliniska Parametrar (Vitals)</span>
+              <span>Vitals & Clinical Parameters</span>
             </div>
-            <div className="flex items-center space-x-1">
-              <button onClick={() => setShowVitalModal(true)} className="text-teal-700 hover:text-teal-800" title="Add vital">
-                <Plus className="w-3.5 h-3.5" />
+            <div className="flex items-center space-x-1.5">
+              {roleConfig.canEditVitals && (
+                <button onClick={() => setShowVitalModal(true)} className="text-teal-700 hover:text-teal-800" title="Record Vitals">
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button onClick={() => window.print()} className="text-slate-400 hover:text-slate-600" title="Print Vitals">
+                <Printer className="w-3.5 h-3.5" />
               </button>
-              <Printer className="w-3.5 h-3.5 text-slate-400" />
             </div>
           </div>
 
           <div className="p-2 overflow-y-auto text-xs flex-1">
-            <table className="w-full text-[11px]">
-              <thead>
-                <tr className="text-slate-500 border-b border-slate-100">
-                  <th className="text-left pb-1 font-medium">Parameter</th>
-                  <th className="text-left pb-1 font-medium">Värde</th>
-                  <th className="text-right pb-1 font-medium">Datum</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                <tr>
-                  <td className="py-1 font-semibold text-slate-800">NEWS2</td>
-                  <td className="py-1">
-                    <span className="inline-flex items-center font-bold px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px]">
-                      {latestVitals.news2Score ?? 2}
-                    </span>
-                  </td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr>
-                  <td className="py-1 text-slate-700">Andningsfrekvens</td>
-                  <td className="py-1 font-medium">{latestVitals.respiratoryRate ?? 11} /min</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr>
-                  <td className="py-1 text-slate-700">SpO2 (pox)</td>
-                  <td className="py-1 font-medium">{latestVitals.spo2 ?? 98} % (0 L)</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr className="bg-red-50/50">
-                  <td className="py-1 text-slate-800 font-medium flex items-center space-x-1">
-                    <span>Blodtryck</span>
-                    <AlertTriangle className="w-3 h-3 text-red-500 inline" />
-                  </td>
-                  <td className="py-1 font-bold text-red-700">{latestVitals.bloodPressure || '135/85'}</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr>
-                  <td className="py-1 text-slate-700">Puls</td>
-                  <td className="py-1 font-medium">{latestVitals.pulse ?? 102} /min</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr>
-                  <td className="py-1 text-slate-700">ACVPU</td>
-                  <td className="py-1 text-slate-600">Alert</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr>
-                  <td className="py-1 text-slate-700">Kroppstemperatur</td>
-                  <td className="py-1 font-medium">{latestVitals.temperature ?? 36.9} °C</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr>
-                  <td className="py-1 text-slate-700">Smärta (NRS)</td>
-                  <td className="py-1 font-medium">NRS {latestVitals.painScore ?? 2} (I vila)</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr>
-                  <td className="py-1 text-slate-700">Kroppsvikt</td>
-                  <td className="py-1 font-medium">{latestVitals.weight ?? 100} kg</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr>
-                  <td className="py-1 text-slate-700">Längd</td>
-                  <td className="py-1 font-medium">{latestVitals.height ?? 200} cm</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-                <tr>
-                  <td className="py-1 text-slate-700 font-semibold">BMI</td>
-                  <td className="py-1 font-bold text-teal-700">{latestVitals.bmi ?? '25.0'} kg/m2</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-11-20</td>
-                </tr>
-              </tbody>
-            </table>
+            {latestVitals ? (
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr className="text-slate-500 border-b border-slate-100">
+                    <th className="text-left pb-1 font-medium">Parameter</th>
+                    <th className="text-left pb-1 font-medium">Value</th>
+                    <th className="text-right pb-1 font-medium">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  <tr>
+                    <td className="py-1 font-semibold text-slate-800">NEWS2 Score</td>
+                    <td className="py-1">
+                      <span className={`inline-flex items-center font-bold px-1.5 py-0.2 rounded text-[10px] ${
+                        (latestVitals.news2Score ?? 0) >= 5 ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {latestVitals.news2Score ?? 0}
+                      </span>
+                    </td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                  <tr className="bg-red-50/40">
+                    <td className="py-1 text-slate-800 font-medium flex items-center space-x-1">
+                      <span>Blood Pressure</span>
+                      <AlertTriangle className="w-3 h-3 text-red-500 inline" />
+                    </td>
+                    <td className="py-1 font-bold text-red-700">{latestVitals.bloodPressure || '—'} mmHg</td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 text-slate-700">Pulse Rate</td>
+                    <td className="py-1 font-medium">{latestVitals.pulse ?? '—'} bpm</td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 text-slate-700">SpO2 (Oxygen)</td>
+                    <td className="py-1 font-medium">{latestVitals.spo2 ?? '—'} %</td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 text-slate-700">Resp. Rate</td>
+                    <td className="py-1 font-medium">{latestVitals.respiratoryRate ?? '—'} /min</td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 text-slate-700">Temperature</td>
+                    <td className="py-1 font-medium">{latestVitals.temperature ?? '—'} °C</td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 text-slate-700">Pain Score (NRS)</td>
+                    <td className="py-1 font-medium">{latestVitals.painScore ?? 0} / 10</td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 text-slate-700">Weight</td>
+                    <td className="py-1 font-medium">{latestVitals.weight ?? '—'} kg</td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 text-slate-700">Height</td>
+                    <td className="py-1 font-medium">{latestVitals.height ?? '—'} cm</td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                  <tr>
+                    <td className="py-1 text-slate-700 font-semibold">BMI</td>
+                    <td className="py-1 font-bold text-teal-700">{latestVitals.bmi ?? '—'} kg/m²</td>
+                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">{vitalDate}</td>
+                  </tr>
+                </tbody>
+              </table>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 p-4">
+                <Activity className="w-6 h-6 mb-1.5 opacity-40" />
+                <p className="text-xs font-medium text-slate-500">No vitals recorded yet</p>
+                {roleConfig.canEditVitals && (
+                  <button
+                    onClick={() => setShowVitalModal(true)}
+                    className="mt-2 bg-teal-700 text-white text-[11px] font-semibold px-2.5 py-1 rounded"
+                  >
+                    + Record Vitals
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* CARD 3: Beställningar (Lab Orders / Investigations) */}
+        {/* CARD 3: Lab Orders (Investigations) */}
         <div className="bg-white rounded border border-slate-300 shadow-xs flex flex-col h-[340px]">
           <div className="bg-slate-50 px-2.5 py-1.5 border-b border-slate-200 flex items-center justify-between">
             <div className="flex items-center space-x-1.5 text-xs font-bold text-slate-700">
               <FlaskConical className="w-3.5 h-3.5 text-purple-600" />
-              <span>Beställningar (Lab Orders)</span>
+              <span>Lab Orders (Investigations)</span>
             </div>
-            <span className="text-[10px] text-slate-500">Mina enheter</span>
+            <span className="text-[10px] text-slate-500">{patientData?.labOrders?.length || 0} Orders</span>
           </div>
 
           <div className="p-2 overflow-y-auto text-xs flex-1">
-            <div className="font-semibold text-[11px] text-slate-700 mb-1 flex items-center">
-              <ChevronDown className="w-3.5 h-3.5 mr-0.5 text-slate-500" />
-              <span>Kemi ({patientData?.labOrders?.[0]?.results?.length || 10})</span>
-            </div>
-
-            <table className="w-full text-[11px]">
-              <thead>
-                <tr className="text-slate-500 border-b border-slate-100">
-                  <th className="text-left pb-1 font-medium">Analys</th>
-                  <th className="text-left pb-1 font-medium">Beställd av</th>
-                  <th className="text-right pb-1 font-medium">Datum</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                <tr>
-                  <td className="py-1 font-medium text-slate-800">Blodstatus</td>
-                  <td className="py-1 text-slate-600">Med C Vmo</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                </tr>
-                <tr>
-                  <td className="py-1 font-medium text-slate-800">P-Glukos</td>
-                  <td className="py-1 text-slate-600">Med C Vmo</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                </tr>
-                <tr>
-                  <td className="py-1 font-medium text-slate-800">P-Troponin T</td>
-                  <td className="py-1 text-slate-600">Med C Vmo</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                </tr>
-                <tr>
-                  <td className="py-1 font-medium text-slate-800">S-ALAT</td>
-                  <td className="py-1 text-slate-600">Med C Vmo</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                </tr>
-                <tr>
-                  <td className="py-1 font-medium text-slate-800">S-Kalium</td>
-                  <td className="py-1 text-slate-600">Med C Vmo</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                </tr>
-                <tr>
-                  <td className="py-1 font-medium text-slate-800">S-Natrium</td>
-                  <td className="py-1 text-slate-600">Med C Vmo</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                </tr>
-                <tr>
-                  <td className="py-1 font-medium text-slate-800">S-Kreatinin</td>
-                  <td className="py-1 text-slate-600">Med C Vmo</td>
-                  <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                </tr>
-              </tbody>
-            </table>
+            {patientData?.labOrders?.length > 0 ? (
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr className="text-slate-500 border-b border-slate-100">
+                    <th className="text-left pb-1 font-medium">Investigation</th>
+                    <th className="text-left pb-1 font-medium">Priority</th>
+                    <th className="text-right pb-1 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {patientData.labOrders.map(ord => (
+                    <tr key={ord.id}>
+                      <td className="py-1.5 font-medium text-slate-800">
+                        <div>{ord.notes || 'Pathology Panel'}</div>
+                        <div className="text-[10px] text-slate-400">
+                          By {ord.doctor?.user?.name || 'Doctor'} • {new Date(ord.createdAt).toLocaleDateString('en-IN')}
+                        </div>
+                      </td>
+                      <td className="py-1.5">
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                          ord.priority === 'STAT' ? 'bg-red-100 text-red-800' : 'bg-slate-100 text-slate-700'
+                        }`}>
+                          {ord.priority}
+                        </span>
+                      </td>
+                      <td className="py-1.5 text-right">
+                        <span className="bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded text-[10px] font-bold">
+                          {ord.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 p-4">
+                <FlaskConical className="w-6 h-6 mb-1.5 opacity-40" />
+                <p className="text-xs font-medium text-slate-500">No lab investigations ordered</p>
+                <p className="text-[11px] mt-0.5">CBC, LFT, KFT, Blood Sugar, and other diagnostic orders appear here.</p>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* CARD 4: Svar (Lab Results / Findings) */}
+        {/* CARD 4: Lab Results (Reports) */}
         <div className="bg-white rounded border border-slate-300 shadow-xs flex flex-col h-[340px]">
           <div className="bg-slate-50 px-2.5 py-1.5 border-b border-slate-200 flex items-center justify-between">
             <div className="flex items-center space-x-1.5 text-xs font-bold text-slate-700">
               <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Svar (Lab Results)</span>
+              <span>Lab Results (Reports)</span>
             </div>
-            <span className="text-[10px] text-slate-500">Mina enheter</span>
+            <span className="text-[10px] text-slate-500">{allLabResults.length} Tests</span>
           </div>
 
           <div className="p-2 overflow-y-auto text-xs flex-1">
-            <div className="font-semibold text-[11px] text-slate-700 mb-1 flex items-center">
-              <ChevronDown className="w-3.5 h-3.5 mr-0.5 text-slate-500" />
-              <span>Kemi Resultat (10)</span>
-            </div>
-
-            <table className="w-full text-[11px]">
-              <thead>
-                <tr className="text-slate-500 border-b border-slate-100">
-                  <th className="text-left pb-1 font-medium">Analys</th>
-                  <th className="text-right pb-1 font-medium">Värde</th>
-                  <th className="text-right pb-1 font-medium">Datum</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {patientData?.labOrders?.flatMap(o => o.results)?.map(r => (
-                  <tr key={r.id} className={r.flag === 'LOW' || r.flag === 'HIGH' ? 'bg-amber-50/50' : ''}>
-                    <td className="py-1 font-medium text-slate-800">{r.testName}</td>
-                    <td className="py-1 text-right">
-                      <span className={`font-semibold ${r.flag === 'LOW' || r.flag === 'HIGH' ? 'text-amber-700 font-bold' : 'text-slate-700'}`}>
-                        {r.value} {r.unit}
-                      </span>
-                    </td>
-                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
+            {allLabResults.length > 0 ? (
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr className="text-slate-500 border-b border-slate-100">
+                    <th className="text-left pb-1 font-medium">Test</th>
+                    <th className="text-right pb-1 font-medium">Value</th>
+                    <th className="text-right pb-1 font-medium">Flag</th>
                   </tr>
-                )) || (
-                  <>
-                    <tr className="bg-amber-50">
-                      <td className="py-1 font-medium">B-Hemoglobin</td>
-                      <td className="py-1 text-right font-bold text-amber-700">120 g/L (L)</td>
-                      <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {allLabResults.map(r => (
+                    <tr key={r.id} className={r.flag === 'LOW' || r.flag === 'HIGH' || r.flag === 'CRITICAL' ? 'bg-amber-50/50' : ''}>
+                      <td className="py-1 font-medium text-slate-800">{r.testName}</td>
+                      <td className="py-1 text-right font-semibold text-slate-700">
+                        {r.value} {r.unit}
+                      </td>
+                      <td className="py-1 text-right">
+                        <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                          r.flag === 'HIGH' || r.flag === 'CRITICAL'
+                            ? 'bg-red-100 text-red-800'
+                            : r.flag === 'LOW'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-800'
+                        }`}>
+                          {r.flag || 'NORMAL'}
+                        </span>
+                      </td>
                     </tr>
-                    <tr>
-                      <td className="py-1 font-medium">B-Leukocyter</td>
-                      <td className="py-1 text-right text-slate-700">5,0 10^9/L</td>
-                      <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                    </tr>
-                    <tr>
-                      <td className="py-1 font-medium">B-Trombocyter</td>
-                      <td className="py-1 text-right text-slate-700">200 10^9/L</td>
-                      <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                    </tr>
-                    <tr>
-                      <td className="py-1 font-medium">P-Glukos</td>
-                      <td className="py-1 text-right text-slate-700">5,8 mmol/L</td>
-                      <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                    </tr>
-                    <tr>
-                      <td className="py-1 font-medium">P-Troponin T</td>
-                      <td className="py-1 text-right text-slate-700">&lt; 5 ng/L</td>
-                      <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-06</td>
-                    </tr>
-                  </>
-                )}
-              </tbody>
-            </table>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 p-4">
+                <CheckCircle className="w-6 h-6 mb-1.5 opacity-40" />
+                <p className="text-xs font-medium text-slate-500">No lab results available</p>
+                <p className="text-[11px] mt-0.5">Verified pathology & biochemistry results will appear here.</p>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* CARD 5: Bokat & Ej bokat (Appointments & Visits) */}
+        {/* CARD 5: Appointments & Visits */}
         <div className="bg-white rounded border border-slate-300 shadow-xs flex flex-col h-[340px]">
           <div className="bg-slate-50 px-2.5 py-1.5 border-b border-slate-200 flex items-center justify-between">
             <div className="flex items-center space-x-1.5 text-xs font-bold text-slate-700">
               <Calendar className="w-3.5 h-3.5 text-sky-600" />
-              <span>Bokat & Ej bokat (Visits)</span>
+              <span>Appointments & Visits</span>
             </div>
-            <span className="text-[10px] text-slate-500">Mina enheter</span>
+            <span className="text-[10px] text-slate-500">{patientData?.appointments?.length || 0} Visits</span>
           </div>
 
           <div className="p-2 overflow-y-auto text-xs flex-1">
-            <div className="font-semibold text-[11px] text-slate-700 mb-1 flex items-center">
-              <ChevronDown className="w-3.5 h-3.5 mr-0.5 text-slate-500" />
-              <span>Bokat ({patientData?.appointments?.length || 2})</span>
-            </div>
-
-            <table className="w-full text-[11px] mb-2">
-              <thead>
-                <tr className="text-slate-500 border-b border-slate-100">
-                  <th className="text-left pb-1 font-medium">Besök</th>
-                  <th className="text-left pb-1 font-medium">Enhet</th>
-                  <th className="text-right pb-1 font-medium">Datum</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {patientData?.appointments?.map(a => (
-                  <tr key={a.id}>
-                    <td className="py-1 font-medium text-slate-800">{a.reason || 'Konsultation'}</td>
-                    <td className="py-1 text-slate-600">{a.doctor?.department?.name || 'Allmänmedicin'}</td>
-                    <td className="py-1 text-right text-slate-500 font-mono text-[10px]">
-                      {new Date(a.startAt).toLocaleDateString()}
-                    </td>
+            {patientData?.appointments?.length > 0 ? (
+              <table className="w-full text-[11px]">
+                <thead>
+                  <tr className="text-slate-500 border-b border-slate-100">
+                    <th className="text-left pb-1 font-medium">Visit / Case</th>
+                    <th className="text-left pb-1 font-medium">Department</th>
+                    <th className="text-right pb-1 font-medium">Date</th>
                   </tr>
-                )) || (
-                  <>
-                    <tr>
-                      <td className="py-1 font-medium">Injektion benkör...</td>
-                      <td className="py-1 text-slate-600">Med Osteoporos...</td>
-                      <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-10-02 11:45</td>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {patientData.appointments.map(a => (
+                    <tr key={a.id}>
+                      <td className="py-1.5 font-medium text-slate-800">
+                        <div>{a.reason || 'OPD Consultation'}</div>
+                        <div className="text-[10px] text-slate-400 font-mono">
+                          {a.caseNo || 'OPD'} • {a.status}
+                        </div>
+                      </td>
+                      <td className="py-1.5 text-slate-600">{a.doctor?.department?.name || 'General Medicine'}</td>
+                      <td className="py-1.5 text-right text-slate-500 font-mono text-[10px]">
+                        {new Date(a.startAt).toLocaleDateString('en-IN')}
+                      </td>
                     </tr>
-                    <tr>
-                      <td className="py-1 font-medium">Tidbok Sjuksköter...</td>
-                      <td className="py-1 text-slate-600">Med Osteoporos...</td>
-                      <td className="py-1 text-right text-slate-500 font-mono text-[10px]">2026-09-22 11:15</td>
-                    </tr>
-                  </>
-                )}
-              </tbody>
-            </table>
-
-            <div className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
-              <div className="font-semibold text-slate-600 mb-1 flex items-center">
-                <ChevronRight className="w-3 h-3 mr-1" />
-                <span>Ej bokat (1)</span>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 p-4">
+                <Calendar className="w-6 h-6 mb-1.5 opacity-40" />
+                <p className="text-xs font-medium text-slate-500">No appointments scheduled</p>
               </div>
-              <div className="text-[11px] text-slate-600 pl-4">
-                Läkarbesök 30 min - Med mott Njurme... 2026-10-19
-              </div>
-            </div>
+            )}
           </div>
         </div>
 
-        {/* CARD 6: Social bakgrund (Social Background) */}
+        {/* CARD 6: Patient Profile, Allergies & History */}
         <div className="bg-white rounded border border-slate-300 shadow-xs flex flex-col h-[340px]">
           <div className="bg-slate-50 px-2.5 py-1.5 border-b border-slate-200 flex items-center justify-between">
             <div className="flex items-center space-x-1.5 text-xs font-bold text-slate-700">
               <User className="w-3.5 h-3.5 text-indigo-600" />
-              <span>3.1 Social bakgrund</span>
+              <span>Patient Profile & History</span>
             </div>
-            <Plus className="w-3.5 h-3.5 text-slate-400" />
+            {patientData?.isPoliceCase && (
+              <span className="text-[10px] bg-red-600 text-white px-1.5 py-0.5 rounded font-bold uppercase">
+                MLC / Police Case
+              </span>
+            )}
           </div>
 
           <div className="p-2.5 overflow-y-auto text-xs flex-1 space-y-2">
-            <div>
-              <span className="text-[11px] font-semibold text-slate-700 block">Kommunikation (2026-10-06)</span>
-              <p className="text-[11px] text-slate-600">Linser. God kognitiv förmåga och förståelse.</p>
+            <div className="grid grid-cols-2 gap-2 border-b border-slate-100 pb-1.5">
+              <div>
+                <span className="text-[10px] font-semibold text-slate-500 uppercase block">UHID / Patient No</span>
+                <span className="text-[11px] font-mono font-bold text-slate-800">{patientData?.patientNumber || '—'}</span>
+              </div>
+              <div>
+                <span className="text-[10px] font-semibold text-slate-500 uppercase block">Blood Group</span>
+                <span className="text-[11px] font-bold text-red-700">{patientData?.bloodGroup || 'Not Tested'}</span>
+              </div>
             </div>
+
             <div>
-              <span className="text-[11px] font-semibold text-slate-700 block">Patientönskemål</span>
-              <p className="text-[11px] text-slate-600">Önskar morgontider för undersökningar.</p>
+              <span className="text-[11px] font-semibold text-slate-700 block">Known Drug Allergies</span>
+              <p className={`text-[11px] font-bold ${patientData?.allergies && patientData.allergies !== 'None' ? 'text-red-600' : 'text-emerald-700'}`}>
+                {patientData?.allergies || 'No Known Allergies (NKA)'}
+              </p>
             </div>
+
             <div>
-              <span className="text-[11px] font-semibold text-slate-700 block">Närfamilj & Socialt</span>
-              <p className="text-[11px] text-slate-600">Gift, 2 vuxna barn. God hemsituation.</p>
+              <span className="text-[11px] font-semibold text-slate-700 block">Chronic Conditions</span>
+              <p className="text-[11px] text-slate-600">
+                {patientData?.chronicDiseases || 'None reported'}
+              </p>
             </div>
+
             <div>
-              <span className="text-[11px] font-semibold text-slate-700 block">Boende</span>
-              <p className="text-[11px] text-slate-600">{patientData?.address || 'Gandaki 4, Kaski, Pokhara'}</p>
+              <span className="text-[11px] font-semibold text-slate-700 block">Mobile & Address</span>
+              <p className="text-[11px] text-slate-600 font-mono">{patientData?.phone || 'No phone'}</p>
+              <p className="text-[11px] text-slate-600">{patientData?.address || 'Address not on file'}</p>
             </div>
+
             <div>
-              <span className="text-[11px] font-semibold text-slate-700 block">Allergier & CAVE</span>
-              <p className="text-[11px] font-bold text-red-600">{patientData?.allergies || 'Penicillin (Hudutslag)'}</p>
-            </div>
-            <div>
-              <span className="text-[11px] font-semibold text-slate-700 block">Sysselsättning (2026-09-18)</span>
-              <p className="text-[11px] text-slate-600">Arbetar som pianostämmare / tekniker.</p>
+              <span className="text-[11px] font-semibold text-slate-700 block">Emergency Contact</span>
+              <p className="text-[11px] text-slate-600">{patientData?.emergencyContact || 'Not specified'}</p>
             </div>
           </div>
         </div>
 
-        {/* CARD 7: Diagnoser (Diagnoses with ICD codes) */}
+        {/* CARD 7: Diagnoses (ICD-10) */}
         <div className="bg-white rounded border border-slate-300 shadow-xs flex flex-col h-[340px]">
           <div className="bg-slate-50 px-2.5 py-1.5 border-b border-slate-200 flex items-center justify-between">
             <div className="flex items-center space-x-1.5 text-xs font-bold text-slate-700">
               <FileText className="w-3.5 h-3.5 text-blue-600" />
-              <span>Diagnoser (ICD-10)</span>
+              <span>Diagnoses (ICD-10)</span>
             </div>
-            <span className="text-[10px] text-slate-500">Mina enheter</span>
+            <span className="text-[10px] text-slate-500">{patientData?.records?.length || 0} Records</span>
           </div>
 
           <div className="p-2 overflow-y-auto text-xs flex-1">
-            <div className="space-y-2">
-              <div className="border-b border-slate-100 pb-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[11px] text-slate-800">Cirkulationsorganens sjukdomar</span>
-                  <span className="text-[10px] bg-sky-100 text-sky-800 px-1 rounded font-mono">I10</span>
-                </div>
-                <p className="text-[11px] text-slate-600">Essentiell (primär) hypertoni</p>
-                <span className="text-[10px] text-slate-400 font-mono">2026-10-06</span>
+            {patientData?.records?.length > 0 ? (
+              <div className="space-y-2">
+                {patientData.records.map(rec => (
+                  <div key={rec.id} className="border-b border-slate-100 pb-2 last:border-b-0">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="font-semibold text-[11px] text-slate-800">
+                        {rec.diagnosis || 'Consultation Note'}
+                      </span>
+                      {rec.icdCode && (
+                        <span className="text-[10px] bg-sky-100 text-sky-800 px-1.5 py-0.5 rounded font-mono shrink-0">
+                          {rec.icdCode}
+                        </span>
+                      )}
+                    </div>
+                    {rec.symptoms && (
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        <span className="font-medium">Symptoms:</span> {rec.symptoms}
+                      </p>
+                    )}
+                    {rec.clinicalNotes && (
+                      <p className="text-[11px] text-slate-500 mt-0.5">{rec.clinicalNotes}</p>
+                    )}
+                    <span className="text-[10px] text-slate-400 font-mono block mt-1">
+                      {new Date(rec.createdAt).toLocaleDateString('en-IN')} • {rec.doctor?.user?.name || 'Doctor'}
+                    </span>
+                  </div>
+                ))}
               </div>
-
-              <div className="border-b border-slate-100 pb-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[11px] text-slate-800">Andningsorganens sjukdomar</span>
-                  <span className="text-[10px] bg-sky-100 text-sky-800 px-1 rounded font-mono">J45</span>
-                </div>
-                <p className="text-[11px] text-slate-600">Astma med lindrig ansträngningsdyspné</p>
-                <span className="text-[10px] text-slate-400 font-mono">2026-10-01</span>
+            ) : (
+              <div className="h-full flex flex-col items-center justify-center text-center text-slate-400 p-4">
+                <FileText className="w-6 h-6 mb-1.5 opacity-40" />
+                <p className="text-xs font-medium text-slate-500">No clinical diagnoses recorded</p>
+                <p className="text-[11px] mt-0.5">Consultation notes & ICD-10 diagnoses will appear here.</p>
               </div>
-
-              <div className="border-b border-slate-100 pb-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[11px] text-slate-800">Sjukdomar i muskuloskeletala systemet</span>
-                  <span className="text-[10px] bg-sky-100 text-sky-800 px-1 rounded font-mono">M54.5</span>
-                </div>
-                <p className="text-[11px] text-slate-600">Lumbago / ryggsmärta med ischiasdrag</p>
-                <span className="text-[10px] text-slate-400 font-mono">2026-09-18</span>
-              </div>
-
-              <div className="pb-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-[11px] text-slate-800">Gastroenterologiska sjukdomar</span>
-                  <span className="text-[10px] bg-sky-100 text-sky-800 px-1 rounded font-mono">K21.9</span>
-                </div>
-                <p className="text-[11px] text-slate-600">Gastroesofageal refluxsjukdom</p>
-                <span className="text-[10px] text-slate-400 font-mono">2026-09-18</span>
-              </div>
-            </div>
+            )}
           </div>
         </div>
 
-        {/* CARD 8: Remisser & Inskrivning (Referrals & Inpatient Admission) */}
+        {/* CARD 8: IPD Admission & Billing Summary */}
         <div className="bg-white rounded border border-slate-300 shadow-xs flex flex-col h-[340px]">
           <div className="bg-slate-50 px-2.5 py-1.5 border-b border-slate-200 flex items-center justify-between">
             <div className="flex items-center space-x-1.5 text-xs font-bold text-slate-700">
               <Shield className="w-3.5 h-3.5 text-amber-600" />
-              <span>Remisser & Inskrivning</span>
+              <span>Admission & Billing Status</span>
             </div>
-            <span className="text-[10px] text-slate-500">Mina enheter</span>
+            <span className="text-[10px] text-slate-500">IPD / OPD</span>
           </div>
 
           <div className="p-2.5 overflow-y-auto text-xs flex-1 space-y-3">
@@ -670,51 +659,48 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
             {activeAdmission ? (
               <div className="bg-emerald-50 border border-emerald-200 p-2 rounded">
                 <div className="flex items-center justify-between">
-                  <span className="font-bold text-emerald-800 text-[11px]">ACTIVE INPATIENT</span>
+                  <span className="font-bold text-emerald-800 text-[11px]">ACTIVE INPATIENT (IPD)</span>
                   <span className="bg-emerald-700 text-white text-[10px] px-1.5 py-0.5 rounded font-mono">
                     {activeAdmission.bed?.bedNumber}
                   </span>
                 </div>
                 <p className="text-[11px] text-emerald-700 mt-1">Ward: {activeAdmission.bed?.ward?.name}</p>
-                <p className="text-[10px] text-emerald-600">Admitted: {new Date(activeAdmission.admittedAt).toLocaleDateString()}</p>
+                <p className="text-[10px] text-emerald-600">Admitted: {new Date(activeAdmission.admittedAt).toLocaleDateString('en-IN')}</p>
               </div>
             ) : (
               <div className="bg-slate-50 border border-slate-200 p-2 rounded flex items-center justify-between">
                 <div>
-                  <span className="font-medium text-slate-700 text-[11px]">Outpatient Status</span>
-                  <p className="text-[10px] text-slate-500">Inte för närvarande inlagd på avdelning</p>
+                  <span className="font-semibold text-slate-700 text-[11px]">Outpatient (OPD)</span>
+                  <p className="text-[10px] text-slate-500">Not currently admitted to any ward</p>
                 </div>
-                <button 
-                  onClick={() => onNavigate('inpatient')} 
-                  className="bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-semibold px-2 py-1 rounded"
-                >
-                  Admit to Ward
-                </button>
+                {roleConfig.allowedPages.includes('inpatient') && (
+                  <button
+                    onClick={() => onNavigate('inpatient')}
+                    className="bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-semibold px-2 py-1 rounded"
+                  >
+                    Admit to Ward
+                  </button>
+                )}
               </div>
             )}
 
-            {/* Referrals (Screenshot 2: Remisser) */}
-            <div className="space-y-2 border-t border-slate-100 pt-2">
-              <div className="flex items-start justify-between">
-                <div>
-                  <div className="text-[11px] font-bold text-slate-800">Till: Aneby vårdcentral</div>
-                  <div className="text-[10px] text-slate-500">Från: Med D Vmo</div>
-                </div>
-                <span className="text-[10px] text-slate-500 font-mono">2026-09-18</span>
+            {/* Billing Summary */}
+            <div className="border-t border-slate-100 pt-2 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-semibold text-slate-700">Outstanding Balance:</span>
+                <span className={`font-bold font-mono ${totalBalanceDue > 0 ? 'text-red-700' : 'text-emerald-700'}`}>
+                  Rs {totalBalanceDue.toLocaleString()}
+                </span>
               </div>
-
-              <div className="flex items-start justify-between">
-                <div>
-                  <div className="text-[11px] font-bold text-slate-800">Till: Med Akutmott Vmo</div>
-                  <div className="text-[10px] text-slate-500">Från: Socialförvaltningen</div>
-                </div>
-                <div className="text-right">
-                  <span className="text-[10px] bg-red-600 text-white px-1.5 py-0.5 rounded font-bold uppercase">
-                    Akut
-                  </span>
-                  <div className="text-[10px] text-slate-400 font-mono mt-0.5">2026-09-18</div>
-                </div>
+              <div className="text-[10px] text-slate-500">
+                Total Invoices on File: {patientData?.bills?.length || 0}
               </div>
+              {patientData?.bills?.slice(0, 2).map(b => (
+                <div key={b.id} className="bg-slate-50 p-1.5 rounded border border-slate-200 flex items-center justify-between text-[11px]">
+                  <span className="font-mono font-medium">{b.billNumber}</span>
+                  <span className="font-semibold">Rs {b.netAmount} ({b.status})</span>
+                </div>
+              ))}
             </div>
           </div>
         </div>
@@ -726,26 +712,26 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
         <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
           <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-4 border border-slate-300">
             <h3 className="font-bold text-sm text-slate-800 border-b pb-2 mb-3">
-              Record Clinical Vitals (Kliniska Parametrar)
+              Record Clinical Vitals
             </h3>
             <form onSubmit={handleSaveVitals} className="space-y-2.5 text-xs">
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-slate-600 mb-0.5">Blood Pressure (mmHg)</label>
-                  <input 
-                    type="text" 
-                    value={vitalForm.bloodPressure} 
-                    onChange={e => setVitalForm({...vitalForm, bloodPressure: e.target.value})} 
-                    className="w-full border rounded px-2 py-1" 
+                  <input
+                    type="text"
+                    value={vitalForm.bloodPressure}
+                    onChange={e => setVitalForm({ ...vitalForm, bloodPressure: e.target.value })}
+                    className="w-full border rounded px-2 py-1"
                   />
                 </div>
                 <div>
                   <label className="block text-slate-600 mb-0.5">Pulse Rate (bpm)</label>
-                  <input 
-                    type="number" 
-                    value={vitalForm.pulse} 
-                    onChange={e => setVitalForm({...vitalForm, pulse: e.target.value})} 
-                    className="w-full border rounded px-2 py-1" 
+                  <input
+                    type="number"
+                    value={vitalForm.pulse}
+                    onChange={e => setVitalForm({ ...vitalForm, pulse: e.target.value })}
+                    className="w-full border rounded px-2 py-1"
                   />
                 </div>
               </div>
@@ -753,21 +739,21 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-slate-600 mb-0.5">Body Temp (°C)</label>
-                  <input 
-                    type="number" 
-                    step="0.1" 
-                    value={vitalForm.temperature} 
-                    onChange={e => setVitalForm({...vitalForm, temperature: e.target.value})} 
-                    className="w-full border rounded px-2 py-1" 
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={vitalForm.temperature}
+                    onChange={e => setVitalForm({ ...vitalForm, temperature: e.target.value })}
+                    className="w-full border rounded px-2 py-1"
                   />
                 </div>
                 <div>
                   <label className="block text-slate-600 mb-0.5">SpO2 Oxygen (%)</label>
-                  <input 
-                    type="number" 
-                    value={vitalForm.spo2} 
-                    onChange={e => setVitalForm({...vitalForm, spo2: e.target.value})} 
-                    className="w-full border rounded px-2 py-1" 
+                  <input
+                    type="number"
+                    value={vitalForm.spo2}
+                    onChange={e => setVitalForm({ ...vitalForm, spo2: e.target.value })}
+                    className="w-full border rounded px-2 py-1"
                   />
                 </div>
               </div>
@@ -775,29 +761,29 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
               <div className="grid grid-cols-3 gap-2">
                 <div>
                   <label className="block text-slate-600 mb-0.5">NEWS2 Score</label>
-                  <input 
-                    type="number" 
-                    value={vitalForm.news2Score} 
-                    onChange={e => setVitalForm({...vitalForm, news2Score: e.target.value})} 
-                    className="w-full border rounded px-2 py-1" 
+                  <input
+                    type="number"
+                    value={vitalForm.news2Score}
+                    onChange={e => setVitalForm({ ...vitalForm, news2Score: e.target.value })}
+                    className="w-full border rounded px-2 py-1"
                   />
                 </div>
                 <div>
                   <label className="block text-slate-600 mb-0.5">Height (cm)</label>
-                  <input 
-                    type="number" 
-                    value={vitalForm.height} 
-                    onChange={e => setVitalForm({...vitalForm, height: e.target.value})} 
-                    className="w-full border rounded px-2 py-1" 
+                  <input
+                    type="number"
+                    value={vitalForm.height}
+                    onChange={e => setVitalForm({ ...vitalForm, height: e.target.value })}
+                    className="w-full border rounded px-2 py-1"
                   />
                 </div>
                 <div>
                   <label className="block text-slate-600 mb-0.5">Weight (kg)</label>
-                  <input 
-                    type="number" 
-                    value={vitalForm.weight} 
-                    onChange={e => setVitalForm({...vitalForm, weight: e.target.value})} 
-                    className="w-full border rounded px-2 py-1" 
+                  <input
+                    type="number"
+                    value={vitalForm.weight}
+                    onChange={e => setVitalForm({ ...vitalForm, weight: e.target.value })}
+                    className="w-full border rounded px-2 py-1"
                   />
                 </div>
               </div>
@@ -865,16 +851,16 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
                 </div>
 
                 <div className="flex justify-end space-x-2 pt-2 border-t">
-                  <button 
+                  <button
                     onClick={() => {
-                      alert('Medical summary draft approved and attached to clinical record notes.');
+                      notify.success('Medical summary draft approved and attached to clinical record notes.');
                       setShowSummaryModal(false);
                     }}
                     className="bg-emerald-700 hover:bg-emerald-800 text-white font-semibold px-3 py-1.5 rounded"
                   >
                     Approve & Save Note
                   </button>
-                  <button 
+                  <button
                     onClick={() => setShowSummaryModal(false)}
                     className="bg-slate-200 hover:bg-slate-300 text-slate-700 px-3 py-1.5 rounded"
                   >
@@ -889,4 +875,3 @@ export default function PatientOverview({ selectedPatientId, onNavigate }) {
     </div>
   );
 }
-

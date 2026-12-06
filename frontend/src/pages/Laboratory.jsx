@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { FlaskConical, Upload, CheckCircle, AlertTriangle, FileText, Sparkles, RefreshCw } from 'lucide-react';
 import api from '../services/api';
+import { useNotification } from '../context/NotificationContext';
 
 export default function Laboratory() {
+  const { notify } = useNotification();
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [showOcrModal, setShowOcrModal] = useState(false);
@@ -17,10 +19,10 @@ Serum CRP: 7.2 mg/L`);
   const [ocrResult, setOcrResult] = useState(null);
   const [extracting, setExtracting] = useState(false);
 
-  const fetchOrders = async () => {
+  const fetchOrders = async (force = false) => {
     setLoading(true);
     try {
-      const res = await api.get('/lab/orders');
+      const res = await api.get('/lab/orders', { forceRefresh: force });
       if (res.data?.success) {
         setOrders(res.data.data);
       }
@@ -47,7 +49,7 @@ Serum CRP: 7.2 mg/L`);
         setOcrResult(res.data.data);
       }
     } catch (err) {
-      alert(err.message || 'Failed to extract report');
+      notify.error(err.message || 'Failed to extract report');
     } finally {
       setExtracting(false);
     }
@@ -64,13 +66,17 @@ Serum CRP: 7.2 mg/L`);
         editedTests: ocrResult.testsExtracted
       });
       if (res.data?.success) {
-        alert(action === 'APPROVE' ? 'Lab results approved by clinician and committed to patient record!' : 'Extraction draft rejected.');
+        if (action === 'APPROVE') {
+          notify.success('Lab results approved by clinician and committed to patient record.');
+        } else {
+          notify.warning('Extraction draft rejected.');
+        }
         setShowOcrModal(false);
         setOcrResult(null);
-        fetchOrders();
+        fetchOrders(true);
       }
     } catch (err) {
-      alert(err.message || 'Action failed');
+      notify.error(err.message || 'Action failed');
     }
   };
 
@@ -90,7 +96,7 @@ Serum CRP: 7.2 mg/L`);
             <span>AI OCR Report Extraction</span>
           </button>
           <button 
-            onClick={fetchOrders}
+            onClick={() => fetchOrders(true)}
             className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-3 py-1.5 rounded flex items-center space-x-1"
           >
             <RefreshCw className="w-3.5 h-3.5" />

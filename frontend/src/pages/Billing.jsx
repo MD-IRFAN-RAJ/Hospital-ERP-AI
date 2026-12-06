@@ -1,18 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { Receipt, CreditCard, Printer, CheckCircle, Plus, RefreshCw } from 'lucide-react';
 import api from '../services/api';
+import { useNotification } from '../context/NotificationContext';
 
 export default function Billing() {
+  const { notify } = useNotification();
   const [bills, setBills] = useState([]);
   const [loading, setLoading] = useState(true);
   const [paymentModal, setPaymentModal] = useState(null);
   const [payAmount, setPayAmount] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('CASH');
 
-  const fetchBills = async () => {
+  const fetchBills = async (force = false) => {
     setLoading(true);
     try {
-      const res = await api.get('/bills');
+      const res = await api.get('/bills', { forceRefresh: force });
       if (res.data?.success) {
         setBills(res.data.data);
       }
@@ -36,12 +38,12 @@ export default function Billing() {
         paymentMethod
       });
       if (res.data?.success) {
-        alert('Payment recorded successfully and balance updated transactionally.');
+        notify.success('Payment recorded successfully and balance updated transactionally.');
         setPaymentModal(null);
-        fetchBills();
+        fetchBills(true);
       }
     } catch (err) {
-      alert(err.response?.data?.error || err.message || 'Payment failed');
+      notify.error(err.response?.data?.error || err.message || 'Payment failed');
     }
   };
 
@@ -53,7 +55,7 @@ export default function Billing() {
           <p className="text-xs text-slate-500">Invoices, partial/full settlements, itemized breakdown, and receipt printing</p>
         </div>
         <button 
-          onClick={fetchBills}
+          onClick={() => fetchBills(true)}
           className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-3 py-1.5 rounded flex items-center space-x-1"
         >
           <RefreshCw className="w-3.5 h-3.5" />

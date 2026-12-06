@@ -14,6 +14,8 @@ const billingRoutes = require('./routes/billing.routes');
 const admissionRoutes = require('./routes/admissions.routes');
 const aiRoutes = require('./routes/ai.routes');
 const auditRoutes = require('./routes/audit.routes');
+const bootstrapRoutes = require('./routes/bootstrap.routes');
+const { responseCache, cacheInvalidator } = require('./middleware/cache');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -40,7 +42,10 @@ app.get('/health', (req, res) => {
   });
 });
 
-// Mount Routes per SRS Base path /api/v1
+// Mount Cache Middleware & Routes per SRS Base path /api/v1
+app.use('/api/v1', cacheInvalidator);
+app.use('/api/v1', responseCache);
+app.use('/api/v1/bootstrap', bootstrapRoutes);
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/patients', patientRoutes);
 app.use('/api/v1/doctors', doctorRoutes);

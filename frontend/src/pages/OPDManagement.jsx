@@ -4,8 +4,15 @@ import {
   Plus, CheckCircle, Clock, Check, ChevronLeft, ChevronRight 
 } from 'lucide-react';
 import api from '../services/api';
+import { useAuth } from '../context/AuthContext';
+import { getRoleConfig } from '../config/roles';
+import { useNotification } from '../context/NotificationContext';
 
-export default function OPDManagement({ onNavigate }) {
+export default function OPDManagement({ onNavigate, externalSearch }) {
+  const { user } = useAuth();
+  const roleConfig = getRoleConfig(user?.role);
+  const { notify } = useNotification();
+
   const [appointments, setAppointments] = useState([]);
   const [departments, setDepartments] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -13,24 +20,33 @@ export default function OPDManagement({ onNavigate }) {
   
   // Filters matching Screenshot 3
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchFilterType, setSearchFilterType] = useState('all');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [selectedDept, setSelectedDept] = useState('');
   const [statusFilter, setStatusFilter] = useState('ALL');
+
+  // Sync top navbar search into OPD queue filters
+  useEffect(() => {
+    if (externalSearch && externalSearch.nonce) {
+      setSearchQuery(externalSearch.query || '');
+      setSearchFilterType(externalSearch.filterType || 'all');
+    }
+  }, [externalSearch?.nonce]);
 
   // Quick Payment Modal
   const [selectedApptForPayment, setSelectedApptForPayment] = useState(null);
   const [paymentAmount, setPaymentAmount] = useState(500);
   const [paymentMethod, setPaymentMethod] = useState('CASH');
 
-  const fetchAppointments = async () => {
+  const fetchAppointments = async (force = false) => {
     setLoading(true);
     try {
-      const res = await api.get('/appointments');
+      const res = await api.get('/appointments', { forceRefresh: force });
       if (res.data?.success) {
         setAppointments(res.data.data);
       }
-      const deptRes = await api.get('/doctors/departments');
+      const deptRes = await api.get('/doctors/departments', { forceRefresh: force });
       if (deptRes.data?.success) {
         setDepartments(deptRes.data.data);
       }
@@ -53,7 +69,7 @@ export default function OPDManagement({ onNavigate }) {
         setAppointments(prev => prev.map(a => a.id === appointmentId ? { ...a, status: newStatus } : a));
       }
     } catch (err) {
-      alert(err.response?.data?.error || err.message || 'Failed to update status');
+      notify.error(err.response?.data?.error || err.message || 'Failed to update status');
     }
   };
 
@@ -71,14 +87,14 @@ export default function OPDManagement({ onNavigate }) {
           amount: Number(paymentAmount),
           paymentMethod
         });
-        alert(`Payment of Rs ${paymentAmount} recorded successfully for ${selectedApptForPayment.patient.firstName}!`);
+        notify.success(`Payment of Rs ${paymentAmount} recorded successfully for ${selectedApptForPayment.patient.firstName}.`);
       } else {
-        alert('Payment confirmed for consultation.');
+        notify.success('Payment confirmed for consultation.');
       }
       setSelectedApptForPayment(null);
-      fetchAppointments();
+      fetchAppointments(true);
     } catch (err) {
-      alert(err.response?.data?.error || err.message || 'Payment processing failed');
+      notify.error(err.response?.data?.error || err.message || 'Payment processing failed');
     }
   };
 
@@ -92,13 +108,23 @@ export default function OPDManagement({ onNavigate }) {
     if (selectedDept && a.doctor?.department?.id !== selectedDept) return false;
 
     if (searchQuery) {
-      const q = searchQuery.toLowerCase();
-      const ptName = `${a.patient?.firstName} ${a.patient?.lastName}`.toLowerCase();
-      const ptNo = a.patient?.patientNumber?.toLowerCase() || '';
-      const caseNo = a.caseNo?.toLowerCase() || '';
-      const docName = a.doctor?.user?.name?.toLowerCase() || '';
-      if (!ptName.includes(q) && !ptNo.includes(q) && !caseNo.includes(q) && !docName.includes(q)) {
-        return false;
+      const q = searchQuery.toLowerCase().trim();
+      const ptName = `${a.patient?.firstName || ''} ${a.patient?.middleName || ''} ${a.patient?.lastName || ''}`.replace(/\s+/g, ' ').toLowerCase();
+      const ptNo = (a.patient?.patientNumber || '').toLowerCase();
+      const phone = (a.patient?.phone || '').toLowerCase();
+      const caseNo = (a.caseNo || '').toLowerCase();
+      const docName = (a.doctor?.user?.name || '').toLowerCase();
+
+      if (searchFilterType === 'pat_no') {
+        if (!ptNo.includes(q) && !caseNo.includes(q)) return false;
+      } else if (searchFilterType === 'pat_name') {
+        if (!ptName.includes(q)) return false;
+      } else if (searchFilterType === 'mobile') {
+        if (!phone.includes(q)) return false;
+      } else {
+        if (!ptName.includes(q) && !ptNo.includes(q) && !phone.includes(q) && !caseNo.includes(q) && !docName.includes(q)) {
+          return false;
+        }
       }
     }
     return true;
@@ -115,12 +141,14 @@ export default function OPDManagement({ onNavigate }) {
 
         {/* Quick Tabs: New Registration, OPD, IPD, LAB, RAD, OTHER */}
         <div className="flex items-center space-x-1 mt-2 md:mt-0 text-xs">
-          <button
-            onClick={() => onNavigate('registration')}
-            className="bg-[#0073e6] hover:bg-blue-600 text-white font-semibold px-2.5 py-1 rounded-l shadow-xs transition"
-          >
-            New Registration
-          </button>
+          {roleConfig.allowedPages.includes('registration') && (
+            <button
+              onClick={() => onNavigate('registration')}
+              className="bg-[#0073e6] hover:bg-blue-600 text-white font-semibold px-2.5 py-1 rounded-l shadow-xs transition"
+            >
+              New Registration
+            </button>
+          )}
           {['OPD', 'IPD', 'LAB', 'RAD', 'OTHER'].map((tab, idx) => (
             <button
               key={tab}
@@ -141,10 +169,13 @@ export default function OPDManagement({ onNavigate }) {
       <div className="bg-white p-2.5 rounded border border-slate-300 shadow-xs mb-3 flex flex-wrap items-center gap-2 text-xs">
         <input 
           type="text" 
-          placeholder="Patient Name/Id" 
+          placeholder="Patient Name / No / Mobile" 
           value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className="border border-slate-300 rounded px-2 py-1 w-44 focus:outline-none focus:border-teal-500" 
+          onChange={(e) => {
+            setSearchQuery(e.target.value);
+            setSearchFilterType('all');
+          }}
+          className="border border-slate-300 rounded px-2 py-1 w-48 focus:outline-none focus:border-teal-500" 
         />
 
         <input 
@@ -190,7 +221,7 @@ export default function OPDManagement({ onNavigate }) {
         </select>
 
         <button 
-          onClick={fetchAppointments}
+          onClick={() => fetchAppointments(true)}
           className="bg-[#0073e6] hover:bg-blue-600 text-white font-semibold px-3 py-1 rounded transition"
         >
           Search
@@ -199,6 +230,7 @@ export default function OPDManagement({ onNavigate }) {
         <button 
           onClick={() => {
             setSearchQuery('');
+            setSearchFilterType('all');
             setFromDate('');
             setToDate('');
             setSelectedDept('');
@@ -208,6 +240,12 @@ export default function OPDManagement({ onNavigate }) {
         >
           Reset
         </button>
+
+        {searchQuery && searchFilterType !== 'all' && (
+          <span className="text-[11px] bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 rounded font-medium">
+            Filter ({searchFilterType === 'pat_no' ? 'Pat No' : searchFilterType === 'mobile' ? 'Mobile' : 'Pat Name'}): "{searchQuery}"
+          </span>
+        )}
 
         {/* Orange Count Badge matching Screenshot 3 */}
         <div className="ml-auto w-7 h-7 rounded-full bg-[#f28d1a] text-white font-bold flex items-center justify-center text-xs shadow-xs">
@@ -288,8 +326,11 @@ export default function OPDManagement({ onNavigate }) {
                     <td className="p-1.5 border-r border-slate-200 text-center">
                       <select
                         value={appt.status}
+                        disabled={!roleConfig.canChangeApptStatus}
                         onChange={(e) => handleStatusChange(appt.id, e.target.value)}
-                        className={`text-[11px] font-bold px-2 py-0.5 rounded border focus:outline-none cursor-pointer ${
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded border focus:outline-none ${
+                          roleConfig.canChangeApptStatus ? 'cursor-pointer' : 'cursor-not-allowed opacity-75'
+                        } ${
                           appt.status === 'IN_ROOM' 
                             ? 'bg-purple-100 text-purple-900 border-purple-300' 
                             : appt.status === 'COMPLETED'
@@ -304,36 +345,39 @@ export default function OPDManagement({ onNavigate }) {
                       </select>
                     </td>
 
-                    {/* Action Buttons (Screenshot 3: View [cyan], Edit [blue], Payment [green]) */}
+                    {/* Action Buttons (Role-gated) */}
                     <td className="p-1.5 text-center">
                       <div className="flex items-center justify-center space-x-1">
-                        {/* View -> Swedish EMR Clinical Overview */}
-                        <button
-                          onClick={() => onNavigate('patient-overview', { patientId: pt.id })}
-                          className="bg-[#0080ff] hover:bg-blue-600 text-white font-semibold px-2 py-0.5 rounded text-[11px] shadow-2xs transition"
-                          title="View clinical records (Swedish EMR layout)"
-                        >
-                          View
-                        </button>
+                        {roleConfig.allowedPages.includes('patient-overview') && (
+                          <button
+                            onClick={() => onNavigate('patient-overview', { patientId: pt.id })}
+                            className="bg-[#0080ff] hover:bg-blue-600 text-white font-semibold px-2 py-0.5 rounded text-[11px] shadow-2xs transition"
+                            title="View clinical records (Swedish EMR layout)"
+                          >
+                            View
+                          </button>
+                        )}
 
-                        {/* Edit */}
-                        <button
-                          onClick={() => onNavigate('registration')}
-                          className="bg-[#0099e6] hover:bg-sky-600 text-white font-semibold px-2 py-0.5 rounded text-[11px] shadow-2xs transition"
-                        >
-                          Edit
-                        </button>
+                        {roleConfig.allowedPages.includes('registration') && (
+                          <button
+                            onClick={() => onNavigate('registration')}
+                            className="bg-[#0099e6] hover:bg-sky-600 text-white font-semibold px-2 py-0.5 rounded text-[11px] shadow-2xs transition"
+                          >
+                            Edit
+                          </button>
+                        )}
 
-                        {/* Payment */}
-                        <button
-                          onClick={() => {
-                            setSelectedApptForPayment(appt);
-                            setPaymentAmount(appt.doctor?.consultationFee || 500);
-                          }}
-                          className="bg-[#00b33c] hover:bg-green-600 text-white font-semibold px-2 py-0.5 rounded text-[11px] shadow-2xs transition"
-                        >
-                          Payment
-                        </button>
+                        {roleConfig.canRecordPayment && (
+                          <button
+                            onClick={() => {
+                              setSelectedApptForPayment(appt);
+                              setPaymentAmount(appt.doctor?.consultationFee || 500);
+                            }}
+                            className="bg-[#00b33c] hover:bg-green-600 text-white font-semibold px-2 py-0.5 rounded text-[11px] shadow-2xs transition"
+                          >
+                            Payment
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>

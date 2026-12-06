@@ -15,21 +15,44 @@ const generatePatientNumber = async () => {
 // GET /api/v1/patients - List & Search
 router.get('/', authenticateToken, async (req, res) => {
   try {
-    const { search, type, limit = 50 } = req.query;
+    const { search, filterType, type, limit = 50 } = req.query;
     const where = {};
 
     if (type && type !== 'ALL') {
       where.patientType = type;
     }
 
-    if (search) {
+    if (search && search.trim()) {
       const s = search.trim();
-      where.OR = [
-        { patientNumber: { contains: s } },
-        { firstName: { contains: s } },
-        { lastName: { contains: s } },
-        { phone: { contains: s } },
-      ];
+      if (filterType === 'pat_no') {
+        where.patientNumber = { contains: s, mode: 'insensitive' };
+      } else if (filterType === 'mobile') {
+        where.phone = { contains: s, mode: 'insensitive' };
+      } else if (filterType === 'pat_name') {
+        const parts = s.split(/\s+/).filter(Boolean);
+        if (parts.length > 1) {
+          where.AND = parts.map((part) => ({
+            OR: [
+              { firstName: { contains: part, mode: 'insensitive' } },
+              { middleName: { contains: part, mode: 'insensitive' } },
+              { lastName: { contains: part, mode: 'insensitive' } },
+            ]
+          }));
+        } else {
+          where.OR = [
+            { firstName: { contains: s, mode: 'insensitive' } },
+            { middleName: { contains: s, mode: 'insensitive' } },
+            { lastName: { contains: s, mode: 'insensitive' } },
+          ];
+        }
+      } else {
+        where.OR = [
+          { patientNumber: { contains: s, mode: 'insensitive' } },
+          { firstName: { contains: s, mode: 'insensitive' } },
+          { lastName: { contains: s, mode: 'insensitive' } },
+          { phone: { contains: s, mode: 'insensitive' } },
+        ];
+      }
     }
 
     const patients = await prisma.patient.findMany({

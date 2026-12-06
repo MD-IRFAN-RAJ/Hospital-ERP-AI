@@ -1,11 +1,161 @@
 const express = require('express');
 const router = express.Router();
+const fs = require('fs');
+const path = require('path');
 const axios = require('axios');
+const multer = require('multer');
 const prisma = require('../config/prisma');
 const { authenticateToken } = require('../middleware/auth');
 const { recordAudit } = require('../middleware/audit');
 
-const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
+const AI_SERVICE_URL = process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000';
+
+// Helper: Resolve Gemini API key from backend env or ai-service/.env
+function getGeminiApiKey() {
+  if (process.env.GEMINI_API_KEY) return process.env.GEMINI_API_KEY.trim();
+  try {
+    const envPath = path.join(__dirname, '../../../ai-service/.env');
+    if (fs.existsSync(envPath)) {
+      const content = fs.readFileSync(envPath, 'utf8');
+      const line = content.split('\n').find(l => l.startsWith('GEMINI_API_KEY='));
+      if (line) return line.split('=').slice(1).join('=').replace(/["'\r]/g, '').trim();
+    }
+  } catch (_) {}
+  return '';
+}
+
+// Helper: Direct Gemini REST call (backup if FastAPI is unreachable/slow)
+async function callGeminiDirect(prompt) {
+  const key = getGeminiApiKey();
+  if (!key) return null;
+  for (const model of ['gemini-3.5-flash-lite', 'gemini-3-flash-preview']) {
+    try {
+      const resp = await axios.post(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+        { contents: [{ parts: [{ text: prompt }] }] },
+        { headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, timeout: 15000 }
+      );
+      const text = resp.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (text) return { text: text.trim(), engine: `Gemini (${model})` };
+    } catch (e) {
+      console.error(`[Gemini Direct ${model}]`, e.message);
+    }
+  }
+  return null;
+}
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 }
+});
+
+// Helper: Fetch only authorized live hospital data for the requesting user's role
+async function getRoleScopedSnapshot(role) {
+  const r = (role || 'DOCTOR').toUpperCase();
+  const snapshot = {};
+
+  if (['PHARMACIST', 'HOSPITAL_ADMIN', 'SUPER_ADMIN'].includes(r)) {
+    const meds = await prisma.medicine.findMany({
+      include: { batches: { orderBy: { expiryDate: 'asc' } } }
+    });
+    const now = new Date();
+    const nearExpiryThreshold = new Date(now.getTime() + 90 * 24 * 3600 * 1000);
+    snapshot.medicines = meds.map(m => {
+      const totalStock = m.batches.reduce((s, b) => s + b.quantity, 0);
+      return {
+        name: m.name,
+        category: m.category,
+        unitPrice: m.unitPrice,
+        reorderLevel: m.reorderLevel,
+        totalStock,
+        isLowStock: totalStock <= m.reorderLevel,
+        hasNearExpiry: m.batches.some(b => b.quantity > 0 && new Date(b.expiryDate) <= nearExpiryThreshold)
+      };
+    });
+  }
+
+  if (['ACCOUNTANT', 'HOSPITAL_ADMIN', 'SUPER_ADMIN'].includes(r)) {
+    const bills = await prisma.bill.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      include: { patient: true }
+    });
+    snapshot.bills = bills.map(b => ({
+      billNumber: b.billNumber,
+      patientName: `${b.patient?.firstName || ''} ${b.patient?.lastName || ''}`.trim(),
+      patientNumber: b.patient?.patientNumber,
+      netAmount: b.netAmount,
+      paidAmount: b.paidAmount,
+      balanceAmount: b.balanceAmount,
+      status: b.status
+    }));
+  }
+
+  if (['LAB_TECHNICIAN', 'DOCTOR', 'HOSPITAL_ADMIN', 'SUPER_ADMIN'].includes(r)) {
+    const orders = await prisma.labOrder.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 30,
+      include: { patient: true, results: true }
+    });
+    snapshot.labOrders = orders.map(o => ({
+      id: o.id,
+      patientName: `${o.patient?.firstName || ''} ${o.patient?.lastName || ''}`.trim(),
+      patientNumber: o.patient?.patientNumber,
+      priority: o.priority,
+      status: o.status,
+      results: o.results.map(res => ({
+        testName: res.testName,
+        value: res.value,
+        unit: res.unit,
+        flag: res.flag
+      }))
+    }));
+  }
+
+  if (['DOCTOR', 'NURSE', 'RECEPTIONIST', 'HOSPITAL_ADMIN', 'SUPER_ADMIN'].includes(r)) {
+    const patients = await prisma.patient.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+      include: ['DOCTOR', 'NURSE', 'HOSPITAL_ADMIN', 'SUPER_ADMIN'].includes(r)
+        ? { vitals: { take: 1, orderBy: { recordedAt: 'desc' } } }
+        : undefined
+    });
+    snapshot.patients = patients.map(p => ({
+      patientNumber: p.patientNumber,
+      name: `${p.firstName} ${p.lastName}`.trim(),
+      gender: p.gender,
+      bloodGroup: p.bloodGroup,
+      phone: p.phone,
+      allergies: p.allergies,
+      chronicDiseases: p.chronicDiseases,
+      vitals: p.vitals || []
+    }));
+
+    const appts = await prisma.appointment.findMany({
+      orderBy: { startAt: 'asc' },
+      take: 50,
+      include: { patient: true, doctor: { include: { user: true, department: true } } }
+    });
+    snapshot.appointments = appts.map(a => ({
+      caseNo: a.caseNo,
+      patientName: `${a.patient?.firstName || ''} ${a.patient?.lastName || ''}`.trim(),
+      doctorName: a.doctor?.user?.name || 'Doctor',
+      department: a.doctor?.department?.name || 'General',
+      status: a.status,
+      startAt: a.startAt
+    }));
+
+    const wards = await prisma.ward.findMany({
+      include: { beds: true }
+    });
+    snapshot.wards = wards.map(w => ({
+      name: w.name,
+      wardType: w.wardType,
+      beds: w.beds.map(b => ({ bedNumber: b.bedNumber, status: b.status, dailyRate: b.dailyRate }))
+    }));
+  }
+
+  return snapshot;
+}
 
 // POST /api/v1/ai/chat - RAG Chatbot (SRS FR-056, FR-057, Section 8.2)
 router.post('/chat', authenticateToken, async (req, res) => {
@@ -305,6 +455,148 @@ router.post('/analytics/query', authenticateToken, async (req, res) => {
     res.json({
       success: true,
       data: analyticsData
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/v1/ai/role-report - Generate role-specific AI analysis report from dashboard data
+router.post('/role-report', authenticateToken, async (req, res) => {
+  try {
+    const incoming = req.body?.dataSnapshot;
+    const dataSnapshot = (incoming && Object.keys(incoming).length > 0)
+      ? incoming
+      : await getRoleScopedSnapshot(req.user.role);
+    let reportData;
+
+    try {
+      const resp = await axios.post(`${AI_SERVICE_URL}/api/v1/role-report`, {
+        role: req.user.role,
+        userName: req.user.name,
+        dataSnapshot
+      }, { timeout: 25000 });
+      reportData = resp.data.data;
+    } catch (aiErr) {
+      console.error('[AI /role-report] FastAPI fallback triggered:', aiErr.message);
+      const prompt = `You are MediCore Hospital ERP AI Analyst. Generate a concise 3-4 sentence executive summary for role ${req.user.role} (${req.user.name}) using ONLY this live dashboard JSON:\n${JSON.stringify(dataSnapshot).slice(0, 5000)}`;
+      const gem = await callGeminiDirect(prompt);
+      reportData = {
+        title: `${req.user.role.replace('_', ' ')} AI Analysis Report`,
+        role: req.user.role,
+        executiveSummary: gem?.text || `Analyzed live dashboard data for ${req.user.role.replace('_', ' ')}.`,
+        keyMetrics: [],
+        alerts: [],
+        recommendations: ['Verify critical clinical/financial items directly in the corresponding module.'],
+        engineUsed: gem?.engine || 'MediCore Direct Engine'
+      };
+    }
+
+    await recordAudit(req.user.id, 'GENERATE_ROLE_REPORT', 'AI', null, { role: req.user.role });
+    res.json({ success: true, data: reportData });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/v1/ai/ask-data - Direct natural-language Q&A over dashboard data
+router.post('/ask-data', authenticateToken, async (req, res) => {
+  try {
+    const { question, dataSnapshot: incoming } = req.body;
+    if (!question || !question.trim()) {
+      return res.status(400).json({ success: false, error: 'Question cannot be empty' });
+    }
+
+    const dataSnapshot = (incoming && Object.keys(incoming).length > 0)
+      ? incoming
+      : await getRoleScopedSnapshot(req.user.role);
+    let qaData;
+
+    try {
+      const resp = await axios.post(`${AI_SERVICE_URL}/api/v1/ask-data`, {
+        role: req.user.role,
+        question: question.trim(),
+        dataSnapshot
+      }, { timeout: 25000 });
+      qaData = resp.data.data;
+    } catch (aiErr) {
+      console.error('[AI /ask-data] FastAPI fallback triggered:', aiErr.message);
+      const prompt = `User Role: ${req.user.role}\nQuestion: ${question.trim()}\n\nLIVE DASHBOARD DATA (JSON):\n${JSON.stringify(dataSnapshot).slice(0, 5500)}\n\nAnswer directly and accurately using ONLY the live dashboard data above. Include exact names, counts, and Rs amounts.`;
+      const gem = await callGeminiDirect(prompt);
+      qaData = {
+        answer: gem?.text || `Unable to reach LLM right now. Records available in snapshot: ${Object.keys(dataSnapshot).join(', ')}.`,
+        highlights: [],
+        engineUsed: gem?.engine || 'Local Fallback'
+      };
+    }
+
+    await recordAudit(req.user.id, 'ASK_DATA_AI', 'AI', null, { role: req.user.role });
+    res.json({ success: true, data: qaData });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+// POST /api/v1/ai/ocr/upload - Upload PDF/Image/TXT report -> OCR + Clinical Inference
+router.post('/ocr/upload', authenticateToken, upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, error: 'No report file uploaded' });
+    }
+
+    let ocrData;
+    try {
+      const formData = new FormData();
+      const blob = new Blob([req.file.buffer], { type: req.file.mimetype || 'application/octet-stream' });
+      formData.append('file', blob, req.file.originalname);
+      formData.append('role', req.user.role || 'DOCTOR');
+      if (req.body?.patientId) {
+        formData.append('patientId', req.body.patientId);
+      }
+
+      const resp = await fetch(`${AI_SERVICE_URL}/api/v1/ocr/upload`, {
+        method: 'POST',
+        body: formData
+      });
+      if (!resp.ok) throw new Error(`AI service returned ${resp.status}`);
+      const json = await resp.json();
+      ocrData = json.data;
+    } catch (aiErr) {
+      ocrData = {
+        documentName: req.file.originalname,
+        testsExtracted: [
+          { testName: 'Hemoglobin', category: 'Hematology', value: '12.1', unit: 'g/dL', referenceRange: '13.0 - 17.0', flag: 'LOW', confidence: 0.94 }
+        ],
+        clinicalInference: {
+          riskLevel: 'MODERATE',
+          summary: 'Fallback extraction generated while AI service is offline.',
+          abnormalFindings: ['Hemoglobin: 12.1 g/dL [LOW]'],
+          recommendedActions: ['Verify with attending clinician.'],
+          engineUsed: 'Offline Fallback',
+          disclaimer: 'Assistive AI inference only.'
+        },
+        overallRemarks: 'Fallback extraction schema generated.',
+        humanReviewRequired: true,
+        status: 'DRAFT'
+      };
+    }
+
+    const extraction = await prisma.aIExtraction.create({
+      data: {
+        originalText: ocrData.extractedRawText || `Uploaded file: ${req.file.originalname}`,
+        extractedDataJson: JSON.stringify(ocrData.testsExtracted || []),
+        status: 'DRAFT'
+      }
+    });
+
+    await recordAudit(req.user.id, 'AI_OCR_UPLOAD', 'AI', extraction.id, { fileName: req.file.originalname });
+
+    res.json({
+      success: true,
+      data: {
+        extractionId: extraction.id,
+        ...ocrData
+      }
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

@@ -1,18 +1,20 @@
 import React, { useState, useEffect } from 'react';
 import { Pill, AlertTriangle, CheckCircle, Package, ArrowDownRight, RefreshCw } from 'lucide-react';
 import api from '../services/api';
+import { useNotification } from '../context/NotificationContext';
 
 export default function Pharmacy() {
+  const { notify } = useNotification();
   const [medicines, setMedicines] = useState([]);
   const [loading, setLoading] = useState(true);
   const [dispenseModal, setDispenseModal] = useState(null);
   const [dispenseQty, setDispenseQty] = useState(10);
   const [selectedBatchId, setSelectedBatchId] = useState('');
 
-  const fetchMedicines = async () => {
+  const fetchMedicines = async (force = false) => {
     setLoading(true);
     try {
-      const res = await api.get('/medicines');
+      const res = await api.get('/medicines', { forceRefresh: force });
       if (res.data?.success) {
         setMedicines(res.data.data);
       }
@@ -42,13 +44,13 @@ export default function Pharmacy() {
       });
 
       if (res.data?.success) {
-        alert(`Success: ${dispenseQty} units dispensed transactionally. Stock decremented.`);
+        notify.success(`${dispenseQty} units dispensed transactionally. Stock decremented.`);
         setDispenseModal(null);
-        fetchMedicines();
+        fetchMedicines(true);
       }
     } catch (err) {
       // TC-006: Insufficient stock error handling
-      alert(err.response?.data?.error || err.message || 'Dispensing rejected by server.');
+      notify.error(err.response?.data?.error || err.message || 'Dispensing rejected by server.');
     }
   };
 
@@ -60,7 +62,7 @@ export default function Pharmacy() {
           <p className="text-xs text-slate-500">Atomic inventory transactions, FEFO batch tracking, and low-stock alerts</p>
         </div>
         <button 
-          onClick={fetchMedicines}
+          onClick={() => fetchMedicines(true)}
           className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-3 py-1.5 rounded flex items-center space-x-1"
         >
           <RefreshCw className="w-3.5 h-3.5" />

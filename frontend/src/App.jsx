@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Navbar from './components/Navbar';
 import Sidebar from './components/Sidebar';
 import Dashboard from './pages/Dashboard';
@@ -11,26 +11,66 @@ import Billing from './pages/Billing';
 import InpatientAdmissions from './pages/InpatientAdmissions';
 import AIAssistant from './pages/AIAssistant';
 import AuditLogs from './pages/AuditLogs';
+import { useAuth } from './context/AuthContext';
+import { getRoleConfig } from './config/roles';
 
 export default function App() {
-  const [currentPage, setCurrentPage] = useState('opd'); // Default to OPD queue matching Screenshot 3
+  const { user } = useAuth();
+  const roleConfig = getRoleConfig(user?.role);
+
+  const [currentPage, setCurrentPage] = useState(roleConfig.defaultPage);
   const [selectedPatientId, setSelectedPatientId] = useState('');
+  const [opdSearch, setOpdSearch] = useState({ query: '', filterType: 'all', nonce: 0 });
+  const prevRoleRef = useRef(user?.role);
+
+  // When the active user role changes, switch to that role's default workspace
+  useEffect(() => {
+    if (user?.role && user.role !== prevRoleRef.current) {
+      prevRoleRef.current = user.role;
+      const cfg = getRoleConfig(user.role);
+      setCurrentPage(cfg.defaultPage);
+    } else if (user?.role && !roleConfig.allowedPages.includes(currentPage)) {
+      setCurrentPage(roleConfig.defaultPage);
+    }
+  }, [user?.role]);
 
   const handleNavigate = (page, params = {}) => {
+    if (!roleConfig.allowedPages.includes(page)) {
+      setCurrentPage(roleConfig.defaultPage);
+      return;
+    }
     if (params.patientId) {
       setSelectedPatientId(params.patientId);
+    }
+    if (params.search !== undefined) {
+      setOpdSearch({
+        query: params.search,
+        filterType: params.filterType || 'all',
+        nonce: Date.now()
+      });
     }
     setCurrentPage(page);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const renderPage = () => {
+    if (!roleConfig.allowedPages.includes(currentPage)) {
+      return (
+        <div className="p-8 text-center text-slate-600">
+          <h2 className="text-lg font-bold text-slate-800">Access Restricted</h2>
+          <p className="text-xs mt-1">
+            Your current role ({roleConfig.label}) does not have permission to view this module.
+          </p>
+        </div>
+      );
+    }
+
     switch (currentPage) {
       case 'dashboard':
         return <Dashboard onNavigate={handleNavigate} />;
       case 'opd':
       case 'appointments':
-        return <OPDManagement onNavigate={handleNavigate} />;
+        return <OPDManagement onNavigate={handleNavigate} externalSearch={opdSearch} />;
       case 'registration':
         return <PatientRegistration onNavigate={handleNavigate} />;
       case 'patient-overview':
@@ -48,7 +88,7 @@ export default function App() {
       case 'audit':
         return <AuditLogs onNavigate={handleNavigate} />;
       default:
-        return <OPDManagement onNavigate={handleNavigate} />;
+        return <OPDManagement onNavigate={handleNavigate} externalSearch={opdSearch} />;
     }
   };
 
@@ -64,4 +104,3 @@ export default function App() {
     </div>
   );
 }
-

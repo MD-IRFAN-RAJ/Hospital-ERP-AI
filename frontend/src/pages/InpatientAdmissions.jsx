@@ -1,8 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { BedDouble, CheckCircle, AlertCircle, UserMinus, UserPlus, RefreshCw } from 'lucide-react';
 import api from '../services/api';
+import { useNotification } from '../context/NotificationContext';
 
 export default function InpatientAdmissions() {
+  const { notify, confirmAction } = useNotification();
   const [wards, setWards] = useState([]);
   const [patients, setPatients] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -10,12 +12,12 @@ export default function InpatientAdmissions() {
   const [selectedPatientId, setSelectedPatientId] = useState('');
   const [admissionReason, setAdmissionReason] = useState('Acute medical management');
 
-  const fetchWardsAndBeds = async () => {
+  const fetchWardsAndBeds = async (force = false) => {
     setLoading(true);
     try {
       const [wRes, pRes] = await Promise.all([
-        api.get('/admissions/wards'),
-        api.get('/patients')
+        api.get('/admissions/wards', { forceRefresh: force }),
+        api.get('/patients', { forceRefresh: force })
       ]);
       if (wRes.data?.success) setWards(wRes.data.data);
       if (pRes.data?.success) {
@@ -44,25 +46,31 @@ export default function InpatientAdmissions() {
         reason: admissionReason
       });
       if (res.data?.success) {
-        alert(`Patient admitted to Bed ${admitModal.bedNumber} successfully.`);
+        notify.success(`Patient admitted to Bed ${admitModal.bedNumber} successfully.`);
         setAdmitModal(null);
-        fetchWardsAndBeds();
+        fetchWardsAndBeds(true);
       }
     } catch (err) {
-      alert(err.response?.data?.error || err.message || 'Admission failed');
+      notify.error(err.response?.data?.error || err.message || 'Admission failed');
     }
   };
 
   const handleDischarge = async (admissionId, bedNumber) => {
-    if (!confirm(`Confirm discharge of patient from Bed ${bedNumber}?`)) return;
+    const confirmed = await confirmAction({
+      title: 'Confirm Patient Discharge',
+      message: `Are you sure you want to discharge the patient from Bed ${bedNumber}? The bed will be marked AVAILABLE.`,
+      confirmText: 'Discharge Patient',
+      variant: 'danger'
+    });
+    if (!confirmed) return;
     try {
       const res = await api.post(`/admissions/${admissionId}/discharge`);
       if (res.data?.success) {
-        alert(`Patient discharged and Bed ${bedNumber} is now marked AVAILABLE.`);
-        fetchWardsAndBeds();
+        notify.success(`Patient discharged and Bed ${bedNumber} is now marked AVAILABLE.`);
+        fetchWardsAndBeds(true);
       }
     } catch (err) {
-      alert(err.response?.data?.error || err.message || 'Discharge failed');
+      notify.error(err.response?.data?.error || err.message || 'Discharge failed');
     }
   };
 
@@ -74,7 +82,7 @@ export default function InpatientAdmissions() {
           <p className="text-xs text-slate-500">Visual ward bed map, admission authorization, and clinical discharge</p>
         </div>
         <button 
-          onClick={fetchWardsAndBeds}
+          onClick={() => fetchWardsAndBeds(true)}
           className="bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold px-3 py-1.5 rounded flex items-center space-x-1"
         >
           <RefreshCw className="w-3.5 h-3.5" />

@@ -75,20 +75,21 @@ class RAGService:
             except Exception as e:
                 pass
 
-        # 2. Try Gemini if key exists and valid format
-        gemini_key = os.getenv("GEMINI_API_KEY")
-        if gemini_key and len(gemini_key) > 20 and gemini_key.startswith("AIza"):
+        # 2. Try Gemini if key exists
+        gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+        if gemini_key and len(gemini_key) > 10:
             try:
                 from google import genai
-                client = genai.Client(api_key=gemini_key)
+                from google.genai import types
+                client = genai.Client(api_key=gemini_key, http_options=types.HttpOptions(timeout=12000))
                 response = client.models.generate_content(
-                    model="gemini-3.8-flash",
+                    model="gemini-3.5-flash-lite",
                     contents=prompt
                 )
                 if response and response.text:
                     return response.text.strip()
             except Exception as e:
-                pass
+                print(f"[RAG] Gemini unavailable: {e}")
 
         # 3. Grounded Context Synthesis (SRS NFR-006: graceful degradation and 100% reliable)
         return (
